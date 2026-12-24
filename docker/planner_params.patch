@@ -1,0 +1,119 @@
+diff -ruN a/src/plan_manager/src/plan_manager.cpp b/src/plan_manager/src/plan_manager.cpp
+--- a/src/plan_manager/src/plan_manager.cpp	2026-12-24 09:19:59.945337552 +0100
++++ b/src/plan_manager/src/plan_manager.cpp	2026-12-24 09:20:00.076338440 +0100
+@@ -1,5 +1,6 @@
+ #include <plan_manager/plan_manager.hpp>
+ #include <utils/Visualization.hpp>
++#include <utils/replication_env.hpp>
+ #include <iomanip>
+ #include <limits>
+ using namespace std;
+@@ -212,6 +213,7 @@
+     std::cout << "[planner manager] Trajectory optimization is successful! " << std::endl;
+     visulizer->visTraj("traj", recent_traj, 1, true);
+     std::cout << " tmax for traj: " << recent_traj.getTotalDuration() << std::endl;
++    replication::saveTraj(recent_traj);
+     sv_manager->updateTraj(recent_traj);
+ 
+ 
+diff -ruN a/src/planner_algorithm/include/planner_algorithm/back_end_optimizer.hpp b/src/planner_algorithm/include/planner_algorithm/back_end_optimizer.hpp
+--- a/src/planner_algorithm/include/planner_algorithm/back_end_optimizer.hpp	2026-12-24 09:19:59.945337552 +0100
++++ b/src/planner_algorithm/include/planner_algorithm/back_end_optimizer.hpp	2026-12-24 09:20:00.075338434 +0100
+@@ -13,6 +13,7 @@
+ #include <utils/Visualization.hpp>
+ #include <utils/debug_publisher.hpp>
+ #include <omp.h>
++#include <utils/replication_env.hpp>
+ #define TRAJ_ORDER 5
+ #define GNOW ros::Time::now()
+ #define DEBUGOUT(x) std::cout << x << std::endl
+@@ -374,7 +375,8 @@
+         double dur = obj.step_traj.getDurations().sum();
+         double total_yaw = 0.0;     
+         double grad = 0.0;
+-        double yawTarget = M_PI / 2;
++        static const double yawTarget = replication::env("MARS_YAW_TARGET_DEG", 90.0) * M_PI / 180.0;
++        static const double backweight = replication::env("MARS_BACK_WEIGHT", 0.5);
+ 
+         for (double i = 0; i < dur - 1e-4; i += 0.1)
+         {
+@@ -397,7 +399,7 @@
+ 
+             total_yaw = total_yaw + nyaw + (grad - M_PI/2) + yawTarget;
+         }
+-        total_yaw = 0.5* fabs(total_yaw);
++        total_yaw = backweight * fabs(total_yaw);
+ 
+ 
+ 
+diff -ruN a/src/planner_algorithm/include/planner_algorithm/front_end_Astar.hpp b/src/planner_algorithm/include/planner_algorithm/front_end_Astar.hpp
+--- a/src/planner_algorithm/include/planner_algorithm/front_end_Astar.hpp	2026-12-24 09:19:59.945337552 +0100
++++ b/src/planner_algorithm/include/planner_algorithm/front_end_Astar.hpp	2026-12-24 09:20:00.075338434 +0100
+@@ -2,6 +2,7 @@
+ #define ASTAR_H
+ 
+ #include <Eigen/Eigen>
++#include <utils/replication_env.hpp>
+ #include "map_manager/PCSmap_manager.h"
+ #include "swept_volume/sw_manager.hpp"
+ 
+@@ -215,7 +216,8 @@
+ 
+     // zhang added yaw bias between targer yaw
+     // dynamically feasible A* 
+-    const double yawtarget = M_PI / 2;
++    static const double yawtarget = replication::env("MARS_YAW_TARGET_DEG", 90.0) * M_PI / 180.0;
++    static const double frontweight = replication::env("MARS_FRONT_WEIGHT", 1.0);
+ 
+     for (int i = -1; i < 2; i++)
+     {
+@@ -274,7 +276,7 @@
+                 // calculate yaw deviation
+                 double yawerror = (grad - M_PI / 2) + yawtarget - cy;
+           
+-                double yawpenalty = 1 * fabs(yawerror);
++                double yawpenalty = frontweight * fabs(yawerror);
+ 
+ 
+ 
+diff -ruN a/src/utils/include/utils/replication_env.hpp b/src/utils/include/utils/replication_env.hpp
+--- a/src/utils/include/utils/replication_env.hpp	1970-01-01 01:00:00.000000000 +0100
++++ b/src/utils/include/utils/replication_env.hpp	2026-12-24 09:20:00.076338440 +0100
+@@ -0,0 +1,37 @@
++// Added for the replication: settings from environment variables and a trajectory recorder.
++// The defaults are the constants of the released code.
++#pragma once
++#include <cstdlib>
++#include <fstream>
++#include <iomanip>
++#include <string>
++
++namespace replication
++{
++inline double env(const char *name, double fallback)
++{
++    const char *value = std::getenv(name);
++    return value ? std::atof(value) : fallback;
++}
++
++// Same columns as the authors' recorder saveYawAndTransToCSV, sampled every 0.01 s of trajectory time.
++template <typename Traj>
++inline void saveTraj(const Traj &traj)
++{
++    const char *path = std::getenv("MARS_TRAJ_CSV");
++    if (!path)
++    {
++        return;
++    }
++    std::ofstream file(path);
++    file << "Time, Yaw, MyYaw, TransX, TransY, TransZ\n" << std::fixed << std::setprecision(6);
++    const double duration = traj.getTotalDuration();
++    const int steps = static_cast<int>(duration / 0.01);
++    for (int i = 0; i <= steps + 1; i++)
++    {
++        const double t = i <= steps ? i * 0.01 : duration;
++        const auto p = traj.getPos(t);
++        file << t << "," << p(2) << "," << p(2) * 57.63 << "," << p(0) << "," << p(1) << ",0.000000\n";
++    }
++}
++} // namespace replication
